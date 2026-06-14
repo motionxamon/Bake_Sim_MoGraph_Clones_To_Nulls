@@ -7,7 +7,7 @@ import c4d.bitmaps
 
 PLUGIN_ID = 1069174
 PLUGIN_NAME = "MoGraph Clone Baker"
-PLUGIN_VERSION = "1.0"
+PLUGIN_VERSION = "1.2"
 LAYOUT_LOG = os.path.join(tempfile.gettempdir(), "MoGraph_Clone_Baker_layout.log")
 
 
@@ -16,6 +16,7 @@ IDC_USE_PROJECT_RANGE = 1001
 IDC_START_FRAME = 1002
 IDC_END_FRAME = 1003
 IDC_CLEAN_KEYS = 1004
+IDC_VARIABLE_COUNT = 1005
 IDC_BAKE = 1011
 IDC_STATUS = 1012
 IDC_RENAME = 1013
@@ -176,6 +177,20 @@ def _set_psr_value_keys(obj, values, time):
         _insert_key(obj, desc_id, value, time)
 
 
+def _zero_scale_values(values):
+    return (
+        values[0],
+        values[1],
+        values[2],
+        values[3],
+        values[4],
+        values[5],
+        0.0,
+        0.0,
+        0.0,
+    )
+
+
 def _evaluate_document(doc, time):
     doc.SetTime(time)
     try:
@@ -269,6 +284,127 @@ def _ensure_cineware_children_tag(obj):
     return tag
 
 
+def _write_track_keys(nulls, sampled_values, options, status_callback=None):
+    original_key_count = sum(len(samples) for samples in sampled_values)
+    compressed_key_count = 0
+
+    for index, null in enumerate(nulls):
+        if options["clean_keys"]:
+            final_samples = _compress_samples(
+                sampled_values[index],
+                KEY_HOLD_MIN_FRAMES,
+                POS_TOLERANCE,
+                ROT_TOLERANCE,
+                SCALE_TOLERANCE,
+            )
+        else:
+            final_samples = sampled_values[index]
+
+        compressed_key_count += len(final_samples)
+        for _, time, values in final_samples:
+            _set_psr_value_keys(null, values, time)
+
+        progress = int(((index + 1) / float(max(1, len(nulls)))) * 100.0)
+        c4d.StatusSetBar(progress)
+        message = "Writing keys %d/%d" % (index + 1, len(nulls))
+        c4d.StatusSetText("%s: %s" % (PLUGIN_NAME, message))
+        if status_callback:
+            status_callback(message)
+
+    return original_key_count, compressed_key_count
+
+
+def _make_baked_root(doc, source):
+    root = c4d.BaseObject(c4d.Onull)
+    root.SetName("%s_BAKED_NULLS" % source.GetName())
+    root.SetMg(c4d.Matrix())
+    doc.InsertObject(root)
+    doc.AddUndo(c4d.UNDOTYPE_NEWOBJ, root)
+    _ensure_cineware_children_tag(root)
+    return root
+
+
+def _make_baked_nulls(doc, source, root, count, options):
+    nulls = []
+    for index in range(count):
+        if options["rename"]:
+            null_name = "%s_%03d" % (options["name_prefix"], index + 1)
+        else:
+            null_name = "%s_%03d" % (source.GetName(), index + 1)
+
+        null = _make_null(null_name, root)
+        doc.AddUndo(c4d.UNDOTYPE_NEWOBJ, null)
+        nulls.append(null)
+    return nulls
+
+
+def _bake_variable_count(doc, source, options, status_callback=None):
+    fps = doc.GetFps()
+    start_frame = options["start_frame"]
+    end_frame = options["end_frame"]
+    original_time = doc.GetTime()
+
+    frame_samples = []
+    max_count = 0
+    total_frames = max(1, end_frame - start_frame + 1)
+
+    for frame in range(start_frame, end_frame + 1):
+        time = c4d.BaseTime(frame, fps)
+        samples = _sample_frame(doc, source, time)
+        values = [_matrix_to_values(matrix) for _, matrix in samples]
+        frame_samples.append((frame, time, values))
+        max_count = max(max_count, len(values))
+
+        progress = int(((frame - start_frame + 1) / float(total_frames)) * 100.0)
+        c4d.StatusSetBar(progress)
+        message = "Scanning frame %d/%d: %d clones" % (frame, end_frame, len(values))
+        c4d.StatusSetText("%s: %s" % (PLUGIN_NAME, message))
+        if status_callback:
+            status_callback(message)
+
+    if max_count <= 0:
+        raise RuntimeError("No generated clones were found in the selected frame range.")
+
+    first_live_values = [None for _ in range(max_count)]
+    for _, _, values in frame_samples:
+        for index, value in enumerate(values):
+            if first_live_values[index] is None:
+                first_live_values[index] = value
+
+    doc.StartUndo()
+    try:
+        root = _make_baked_root(doc, source)
+        nulls = _make_baked_nulls(doc, source, root, max_count, options)
+        sampled_values = [[] for _ in nulls]
+        previous_values = list(first_live_values)
+
+        for frame, time, values in frame_samples:
+            for index in range(max_count):
+                if index < len(values):
+                    value = values[index]
+                    previous_values[index] = value
+                else:
+                    fallback = previous_values[index] or first_live_values[index]
+                    value = _zero_scale_values(fallback)
+                sampled_values[index].append((frame, time, value))
+
+        original_key_count, compressed_key_count = _write_track_keys(
+            nulls,
+            sampled_values,
+            options,
+            status_callback,
+        )
+
+        doc.SetActiveObject(root, c4d.SELECTION_NEW)
+        return root, original_key_count, compressed_key_count
+
+    finally:
+        doc.SetTime(original_time)
+        doc.EndUndo()
+        c4d.StatusClear()
+        c4d.EventAdd()
+
+
 def bake_clones(doc, source, options, status_callback=None):
     fps = doc.GetFps()
     start_frame = options["start_frame"]
@@ -277,6 +413,9 @@ def bake_clones(doc, source, options, status_callback=None):
 
     if end_frame < start_frame:
         raise ValueError("End frame must be greater than or equal to start frame.")
+
+    if options.get("variable_count"):
+        return _bake_variable_count(doc, source, options, status_callback)
 
     first_samples = _sample_frame(doc, source, c4d.BaseTime(start_frame, fps))
     if not first_samples:
@@ -287,12 +426,7 @@ def bake_clones(doc, source, options, status_callback=None):
 
     doc.StartUndo()
     try:
-        root = c4d.BaseObject(c4d.Onull)
-        root.SetName("%s_BAKED_NULLS" % source.GetName())
-        root.SetMg(c4d.Matrix())
-        doc.InsertObject(root)
-        doc.AddUndo(c4d.UNDOTYPE_NEWOBJ, root)
-        _ensure_cineware_children_tag(root)
+        root = _make_baked_root(doc, source)
 
         nulls = []
         for index, (name, _) in enumerate(first_samples):
@@ -301,10 +435,7 @@ def bake_clones(doc, source, options, status_callback=None):
             else:
                 null_name = "%s_%03d_%s" % (source.GetName(), index + 1, name)
 
-            null = _make_null(
-                null_name,
-                root,
-            )
+            null = _make_null(null_name, root)
             doc.AddUndo(c4d.UNDOTYPE_NEWOBJ, null)
             nulls.append(null)
 
@@ -324,30 +455,12 @@ def bake_clones(doc, source, options, status_callback=None):
             if status_callback:
                 status_callback(message)
 
-        original_key_count = sum(len(samples) for samples in sampled_values)
-        compressed_key_count = 0
-        for index, null in enumerate(nulls):
-            if options["clean_keys"]:
-                final_samples = _compress_samples(
-                    sampled_values[index],
-                    KEY_HOLD_MIN_FRAMES,
-                    POS_TOLERANCE,
-                    ROT_TOLERANCE,
-                    SCALE_TOLERANCE,
-                )
-            else:
-                final_samples = sampled_values[index]
-
-            compressed_key_count += len(final_samples)
-            for _, time, values in final_samples:
-                _set_psr_value_keys(null, values, time)
-
-            progress = int(((index + 1) / float(max(1, len(nulls)))) * 100.0)
-            c4d.StatusSetBar(progress)
-            message = "Writing keys %d/%d" % (index + 1, len(nulls))
-            c4d.StatusSetText("%s: %s" % (PLUGIN_NAME, message))
-            if status_callback:
-                status_callback(message)
+        original_key_count, compressed_key_count = _write_track_keys(
+            nulls,
+            sampled_values,
+            options,
+            status_callback,
+        )
 
         root.SetName("%s_BAKED_NULLS" % source.GetName())
         doc.SetActiveObject(root, c4d.SELECTION_NEW)
@@ -405,6 +518,11 @@ class CloneBakerDialog(c4d.gui.GeDialog):
         self._static("")
         self.GroupEnd()
 
+        self.GroupBegin(2003, c4d.BFH_SCALEFIT, 2, 0, "Experimental")
+        self.AddCheckbox(IDC_VARIABLE_COUNT, c4d.BFH_LEFT, 0, 0, "Variable clone count")
+        self._static("")
+        self.GroupEnd()
+
         self.GroupBegin(2004, c4d.BFH_SCALEFIT, 2, 0, "Friendly Names")
         self.AddCheckbox(IDC_RENAME, c4d.BFH_LEFT, 0, 0, "Rename baked Nulls")
         self._static("")
@@ -424,6 +542,7 @@ class CloneBakerDialog(c4d.gui.GeDialog):
             self.SetInt32(IDC_START_FRAME, doc.GetMinTime().GetFrame(fps))
             self.SetInt32(IDC_END_FRAME, doc.GetMaxTime().GetFrame(fps))
             self.SetBool(IDC_CLEAN_KEYS, True)
+            self.SetBool(IDC_VARIABLE_COUNT, False)
             self.SetBool(IDC_RENAME, False)
             self.SetString(IDC_NAME_PREFIX, "Clone")
             self._refresh_source_label()
@@ -479,6 +598,7 @@ class CloneBakerDialog(c4d.gui.GeDialog):
             "start_frame": start_frame,
             "end_frame": end_frame,
             "clean_keys": self.GetBool(IDC_CLEAN_KEYS),
+            "variable_count": self.GetBool(IDC_VARIABLE_COUNT),
             "rename": self.GetBool(IDC_RENAME),
             "name_prefix": name_prefix,
         }
@@ -514,7 +634,7 @@ class CloneBakerCommand(c4d.plugins.CommandData):
     def Execute(self, doc):
         if self.dialog is None:
             self.dialog = CloneBakerDialog()
-        return self.dialog.Open(c4d.DLG_TYPE_ASYNC, PLUGIN_ID, defaultw=360, defaulth=320)
+        return self.dialog.Open(c4d.DLG_TYPE_ASYNC, PLUGIN_ID, defaultw=380, defaulth=360)
 
     def RestoreLayout(self, secret):
         if self.dialog is None:

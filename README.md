@@ -2,7 +2,7 @@
 
 Cinema 4D plugin for baking simulated MoGraph Cloner output into animated Null objects.
 
-Version: `1.0`  
+Version: `1.2`  
 Compatibility: Cinema 4D 2024, 2025, 2026
 
 ## English
@@ -21,6 +21,7 @@ The plugin:
 - writes Position, Rotation, and Scale keyframes;
 - optionally cleans long repeated key runs;
 - optionally renames baked Nulls with a custom prefix;
+- supports a Variable Clone Count mode for Cloners whose clone count grows over time, including Cloners driven by emitted particles;
 - creates a parent root Null named `<ClonerName>_BAKED_NULLS`;
 - adds a Cineware tag with Children enabled to the root Null for easier downstream exchange.
 
@@ -53,14 +54,16 @@ macOS:
 2. Open `MoGraph Clone Baker`.
 3. Choose the project frame range or set a custom start/end frame.
 4. Keep `Clean keys` enabled if you want repeated static key runs reduced.
-5. Optionally enable `Rename baked Nulls` and set a prefix.
-6. Click `Bake Selected Cloner`.
+5. Enable `Variable clone count` when the Cloner starts with fewer clones and gains new clones over time, for example when cloning onto emitted particles.
+6. Optionally enable `Rename baked Nulls` and set a prefix.
+7. Click `Bake Selected Cloner`.
 
 The baked result will appear as a new root Null with animated child Nulls.
 
 ### Notes
 
 - If your Cloner uses Multi-Instance mode and the plugin cannot read separate clone objects, switch the Cloner to Instance or Render Instance and try again.
+- `Variable clone count` assumes Cinema 4D returns existing clones in a stable order as new clones are added. This works well for growing counts and many particle-emission setups where particles do not die.
 - The plugin does not export directly to After Effects. It only creates baked Cinema 4D Nulls.
 - The generated root Null includes a Cineware tag with Children enabled, which can help when using Cinema 4D/Cineware-based exchange workflows.
 
@@ -82,6 +85,7 @@ The baked result will appear as a new root Null with animated child Nulls.
 - записывает ключи Position, Rotation и Scale;
 - опционально чистит длинные повторяющиеся участки ключей;
 - опционально переименовывает Null’ы с заданным префиксом;
+- поддерживает режим Variable Clone Count для клонеров, у которых количество клонов растёт во времени, включая клонеры на эмитящихся частицах;
 - создаёт общий родительский Null с именем `<ClonerName>_BAKED_NULLS`;
 - добавляет на общий Null Cineware tag с включённой опцией Children для удобного дальнейшего обмена.
 
@@ -114,13 +118,15 @@ macOS:
 2. Открой `MoGraph Clone Baker`.
 3. Используй диапазон проекта или задай start/end frame вручную.
 4. Оставь `Clean keys` включённым, если хочешь сократить повторяющиеся одинаковые ключи.
-5. При необходимости включи `Rename baked Nulls` и задай префикс.
-6. Нажми `Bake Selected Cloner`.
+5. Включи `Variable clone count`, если Cloner начинается с меньшего количества клонов и получает новые клоны по времени, например при клонировании на эмитящиеся частицы.
+6. При необходимости включи `Rename baked Nulls` и задай префикс.
+7. Нажми `Bake Selected Cloner`.
 
 В сцене появится новый общий Null с анимированными дочерними Null’ами.
 
 ### Примечания
 
 - Если Cloner работает в Multi-Instance mode и плагин не может получить отдельные клоны, переключи Cloner в Instance или Render Instance и попробуй снова.
+- `Variable clone count` предполагает, что Cinema 4D возвращает уже существующие клоны в стабильном порядке, пока добавляются новые. Это хорошо работает для растущего count и многих particle-emission сетапов, где частицы не умирают.
 - Плагин не экспортирует напрямую в After Effects. Он только создаёт запечённые Null’ы внутри Cinema 4D.
 - На общий root Null автоматически добавляется Cineware tag с включённой опцией Children, что может помочь в Cineware/Cinema 4D exchange workflow.
